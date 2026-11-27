@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Refúgio - Compartilhamento de Tela</title>
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: #121212; color: #f5f5f5; display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 20px; }
+    header { width: 100%; max-width: 900px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 1px solid #2a2a2a; padding-bottom: 15px; }
+    h1 { font-size: 1.5rem; color: #bb86fc; }
+    .tabs { display: flex; gap: 10px; margin-bottom: 20px; width: 100%; max-width: 900px; }
+    .tab-btn { flex: 1; padding: 12px; background: #1e1e1e; border: 1px solid #333; color: #aaa; cursor: pointer; border-radius: 6px; font-weight: bold; }
+    .tab-btn.active { background: #bb86fc; color: #121212; border-color: #bb86fc; }
+    .panel { display: none; width: 100%; max-width: 900px; background: #1e1e1e; padding: 20px; border-radius: 8px; border: 1px solid #2a2a2a; }
+    .panel.active { display: block; }
+    .controls { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 15px; align-items: center; }
+    input[type="text"] { padding: 10px; border-radius: 6px; border: 1px solid #333; background: #121212; color: #fff; flex: 1; min-width: 200px; }
+    button.action-btn { padding: 10px 18px; border: none; border-radius: 6px; background: #03dac6; color: #121212; font-weight: bold; cursor: pointer; }
+    button.action-btn:disabled { background: #444; color: #888; cursor: not-allowed; }
+    button.stop-btn { background: #cf6679; color: #121212; }
+    video { width: 100%; max-height: 500px; background: #000; border-radius: 6px; margin-top: 10px; }
+    .status { font-size: 0.9rem; color: #aaa; margin-bottom: 10px; }
+    .room-box { background: #121212; padding: 10px 15px; border-radius: 6px; border: 1px dashed #bb86fc; display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; gap: 10px; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Refúgio</h1>
+    <span id="peer-status" class="status">Conectando ao servidor...</span>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('host')">Criar Sala (Transmitir)</button>
+    <button class="tab-btn" onclick="switchTab('guest')">Entrar na Sala (Assistir)</button>
+  </div>
+
+  <!-- ABA TRANSMISSÃO -->
+  <div id="host-panel" class="panel active">
+    <div class="room-box">
+      <span>ID da Sala: <strong id="my-room-id">Gerando...</strong></span>
+      <button class="action-btn" onclick="copyRoomId()">Copiar ID</button>
+    </div>
+    <div class="controls">
+      <button id="btn-share" class="action-btn" onclick="startScreenShare()">Compartilhar Tela (Sem Microfone)</button>
+      <button id="btn-stop" class="action-btn stop-btn" onclick="stopScreenShare()" disabled>Parar Transmissão</button>
+    </div>
+    <p id="host-info" class="status">Selecione "Compartilhar áudio" ou "Compartilhar áudio da aba/sistema" na janela do navegador ao iniciar.</p>
+    <video id="local-video" autoplay muted playsinline></video>
+  </div>
+
+  <!-- ABA CONVIDADO -->
+  <div id="guest-panel" class="panel">
+    <div class="controls">
+      <input type="text" id="remote-room-id" placeholder="Cole o ID da sala aqui...">
+      <button class="action-btn" onclick="joinRoom()">Conectar à Sala</button>
+    </div>
+    <p id="guest-info" class="status">Aguardando ID da sala.</p>
+    <video id="remote-video" autoplay controls playsinline></video>
+  </div>
+
+  <script>
+    let peer = null;
+    let localStream = null;
+    const connectedPeers = new Set();
+
+    function initPeer() {
+      peer = new Peer();
+
+      peer.on('open', (id) => {
+        document.getElementById('my-room-id').textContent = id;
+        document.getElementById('peer-status').textContent = 'Online';
+      });
+
+      peer.on('connection', (conn) => {
+        conn.on('open', () => {
+          connectedPeers.add(conn.peer);
+          if (localStream) {
+            peer.call(conn.peer, localStream);
+          }
+        });
+      });
+
+      peer.on('call', (call) => {
+        call.answer();
+        call.on('stream', (remoteStream) => {
+          const remoteVideo = document.getElementById('remote-video');
+          remoteVideo.srcObject = remoteStream;
+          document.getElementById('guest-info').textContent = 'Conectado! Reproduzindo tela e áudio.';
+        });
+      });
+
+      peer.on('error', (err) => {
+        console.error(err);
+        document.getElementById('peer-status').textContent = 'Erro: ' + err.type;
+      });
+    }
+
+    function switchTab(tab) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(panel => panel.classList.remove('active'));
+
+      if (tab === 'host') {
+        document.querySelectorAll('.tab-btn')[0].classList.add('active');
+        document.getElementById('host-panel').classList.add('active');
+      } else {
+        document.querySelectorAll('.tab-btn')[1].classList.add('active');
+        document.getElementById('guest-panel').classList.add('active');
+      }
+    }
+
+    async function startScreenShare() {
+      try {
+        localStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { cursor: "always" },
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            systemAudio: "include"
+          }
+        });
+
+        const localVideo = document.getElementById('local-video');
+        localVideo.srcObject = localStream;
+
+        document.getElementById('btn-share').disabled = true;
+        document.getElementById('btn-stop').disabled = false;
+        document.getElementById('host-info').textContent = 'Transmitindo tela (microfone desativado).';
+
+        connectedPeers.forEach(peerId => {
+          peer.call(peerId, localStream);
+        });
+
+        localStream.getVideoTracks()[0].onended = () => {
+          stopScreenShare();
+        };
+      } catch (err) {
+        document.getElementById('host-info').textContent = 'Compartilhamento cancelado ou bloqueado.';
+      }
+    }
+
+    function stopScreenShare() {
+      if (localStream) {
+        localStream.getTracks().forEach(track => track.stop());
+        localStream = null;
+      }
+      document.getElementById('local-video').srcObject = null;
+      document.getElementById('btn-share').disabled = false;
+      document.getElementById('btn-stop').disabled = true;
+      document.getElementById('host-info').textContent = 'Transmissão encerrada.';
+    }
+
+    function joinRoom() {
+      const hostId = document.getElementById('remote-room-id').value.trim();
+      if (!hostId) return alert('Insira o ID da sala.');
+
+      document.getElementById('guest-info').textContent = 'Conectando ao anfitrião...';
+      const conn = peer.connect(hostId);
+      conn.on('open', () => {
+        document.getElementById('guest-info').textContent = 'Conectado à sala. Aguardando anfitrião iniciar a tela...';
+      });
+    }
+
+    function copyRoomId() {
+      const id = document.getElementById('my-room-id').textContent;
+      navigator.clipboard.writeText(id);
+      alert('ID copiado: ' + id);
+    }
+
+    window.onload = initPeer;
+  </script>
+</body>
+</html>
